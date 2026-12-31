@@ -1,0 +1,27 @@
+{
+  "name": "antigravity-agi",
+  "displayName": "Antigravity AGI",
+  "version": "1.0.0",
+  "description": "Cognitive OS plugin for Antigravity adding a persistent 4-tier memory and typed knowledge graph MCP server, metacognitive lifecycle hooks (auto-boot, memory recall, doom-loop guard, stop gate), multi-agent blackboard coordination, autonomous skill self-evolution, and specialist cognitive subagents and skills.",
+  "category": "Cognitive Architecture",
+  "keywords": [
+    "agi",
+    "cognitive-os",
+    "memory",
+    "knowledge-graph",
+    "metacognition",
+    "self-evolution",
+    "multi-agent",
+    "mcp"
+  ],
+  "suggestedPrompts": [
+    "Run a full AGI Cognitive Loop on this repository: recall workspace context, decompose the next milestone into a verifiable goal DAG, red-team the plan with agi-critic, implement, and verify every criterion.",
+    "Audit our architecture for hidden contradictions and undocumented coupling by indexing key modules into the Knowledge Graph and checking graph_contradictions.",
+    "Convene the AGI Cognitive Council (agi-researcher, agi-architect, agi-critic, agi-verifier) on the shared blackboard to design and stress-test a high-risk migration before touching code.",
+    "Consolidate recent episodic memories from this workspace and distill recurring fixes into a validated, promoted reusable skill via the autonomous skill evolution pipeline."
+  ],
+  "author": {
+    "name": "Antigravity AGI Contributors"
+  },
+  "license": "MIT"
+}
