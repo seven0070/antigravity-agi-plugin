@@ -31,5 +31,7 @@
   "author": {
     "name": "Antigravity AGI Contributors"
   },
+  "homepage": "https://github.com/seven0070/antigravity-agi-plugin",
+  "repository": "https://github.com/seven0070/antigravity-agi-plugin",
   "license": "MIT"
 }
