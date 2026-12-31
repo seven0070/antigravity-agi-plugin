@@ -18,7 +18,8 @@ from hooks.common import (  # noqa: E402
     truncate_text,
 )
 
-MAX_BOOT_CHARS = 1500
+MAX_BOOT_CHARS = 2200
+MAX_VAULT_INDEX_CHARS = 700
 OPEN_TAG = "<AGI_COGNITIVE_OS_BOOT>"
 CLOSE_TAG = "</AGI_COGNITIVE_OS_BOOT>"
 
@@ -148,12 +149,99 @@ def _count_evolved_skills(store: Any) -> int:
             return 0
 
 
+def _load_brain_vault_index(store: Any, workspace: str) -> dict[str, Any] | None:
+    try:
+        from core.vault import BrainVaultEngine
+
+        vault = BrainVaultEngine(store)
+        ws_has_index = False
+        if workspace and workspace != "global":
+            ws_index = Path(workspace).expanduser() / "brain" / "index.md"
+            ws_has_index = ws_index.is_file()
+        data_index = Path(store.data_dir) / "brain" / "index.md"
+        if not ws_has_index and not data_index.is_file():
+            vault.init_vault(workspace=workspace, seed_principles=True, force=False)
+        return vault.read_note("index", workspace=workspace)
+    except Exception:
+        return None
+
+
+def _format_brain_index_lines(index_note: dict[str, Any] | None) -> list[str]:
+    if not isinstance(index_note, dict):
+        return []
+    content = str(index_note.get("content") or "")
+    wikilinks = index_note.get("wikilinks")
+    if not isinstance(wikilinks, list):
+        wikilinks = []
+
+    sections: list[tuple[str, list[str]]] = []
+    current_section = "Notes"
+    current_links: list[str] = []
+
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if line.startswith("## "):
+            if current_links:
+                sections.append((current_section, current_links))
+                current_links = []
+            current_section = line[3:].strip() or "Notes"
+        elif "[[" in line and "]]" in line:
+            start = line.find("[[")
+            end = line.find("]]", start + 2)
+            if start != -1 and end != -1:
+                current_links.append(line[start : end + 2])
+
+    if current_links:
+        sections.append((current_section, current_links))
+
+    if not sections and wikilinks:
+        sections = [("Notes", [f"[[{link}]]" for link in wikilinks])]
+
+    if not sections:
+        return []
+
+    out: list[str] = ["Brain Vault Index:"]
+    used_chars = len(out[0])
+    total_links = sum(len(links) for _, links in sections)
+    shown_links = 0
+
+    for sec_name, links in sections:
+        prefix = f"- {sec_name}: "
+        # Pack as many [[wikilinks]] into this section line as fit within budget
+        packed: list[str] = []
+        line_len = len(prefix)
+        for link in links:
+            sep = ", " if packed else ""
+            if used_chars + 1 + line_len + len(sep) + len(link) > MAX_VAULT_INDEX_CHARS:
+                break
+            packed.append(link)
+            line_len += len(sep) + len(link)
+            shown_links += 1
+        if not packed:
+            break
+        remaining_in_sec = len(links) - len(packed)
+        line_str = prefix + ", ".join(packed)
+        if remaining_in_sec > 0:
+            line_str += f" (+{remaining_in_sec} more)"
+        out.append(line_str)
+        used_chars += 1 + len(line_str)
+        if remaining_in_sec > 0:
+            break
+
+    omitted = total_links - shown_links
+    if omitted > 0 and not out[-1].endswith("more)"):
+        out.append(f"- (+{omitted} more notes; read agi://brain/index)")
+
+    return out if len(out) > 1 else []
+
+
 def _build_boot_message(
     workspace: str,
     memories: list[dict[str, Any]],
     goals: list[dict[str, Any]],
     contradictions_count: int,
     evolved_skills_count: int,
+    brain_index: dict[str, Any] | None = None,
 ) -> str:
     lines: list[str] = [
         OPEN_TAG,
@@ -182,6 +270,10 @@ def _build_boot_message(
             suffix = f" ({len(unmet)} unmet)" if isinstance(unmet, list) and unmet else ""
             lines.append(f"- [{status}] {title}{suffix}")
 
+    vault_lines = _format_brain_index_lines(brain_index)
+    if vault_lines:
+        lines.extend(vault_lines)
+
     lines.append(
         "Cognitive OS active: recall/store persistent memory, track goal criteria, and verify claims before finishing."
     )
@@ -191,7 +283,7 @@ def _build_boot_message(
     if len(body) <= MAX_BOOT_CHARS:
         return body
 
-    # Enforce strict <= 1500 char ceiling while preserving the closing tag.
+    # Enforce strict <= 2200 char ceiling while preserving the closing tag.
     reserve = len(CLOSE_TAG) + 5  # "\n...\n" + CLOSE_TAG
     trimmed = body[: MAX_BOOT_CHARS - reserve].rstrip()
     return f"{trimmed}\n...\n{CLOSE_TAG}"
@@ -214,6 +306,7 @@ def main() -> None:
         goals = _load_active_goals(store, workspace, conv_id)
         contradictions_count = _count_contradictions(store, workspace)
         evolved_skills_count = _count_evolved_skills(store)
+        brain_index = _load_brain_vault_index(store, workspace)
 
         boot_msg = _build_boot_message(
             workspace=workspace,
@@ -221,6 +314,7 @@ def main() -> None:
             goals=goals,
             contradictions_count=contradictions_count,
             evolved_skills_count=evolved_skills_count,
+            brain_index=brain_index,
         )
         emit_hook_output(
             {

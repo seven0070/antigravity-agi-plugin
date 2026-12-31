@@ -40,6 +40,12 @@ EXPECTED_TOOLS = (
     "skill_telemetry",
     "cognitive_status",
     "external_reason",
+    "vault_init",
+    "vault_read",
+    "vault_write",
+    "vault_reindex",
+    "vault_audit",
+    "ruminate_extract",
 )
 
 EXPECTED_RESOURCES = (
@@ -47,6 +53,8 @@ EXPECTED_RESOURCES = (
     "agi://goals/active",
     "agi://memory/recent",
     "agi://graph/summary",
+    "agi://brain/index",
+    "agi://brain/principles",
 )
 
 
@@ -212,7 +220,7 @@ class MCPServerEndToEndTests(unittest.TestCase):
             self.assertEqual(init_result["capabilities"], {"tools": {}, "resources": {}})
             self.assertEqual(
                 init_result["serverInfo"],
-                {"name": "antigravity-agi", "version": "1.0.0"},
+                {"name": "antigravity-agi", "version": "1.1.0"},
             )
 
             ping_resp = client.request("ping", {})
@@ -220,7 +228,7 @@ class MCPServerEndToEndTests(unittest.TestCase):
 
             tools_resp = client.request("tools/list", {})
             tools = tools_resp["result"]["tools"]
-            self.assertEqual(len(tools), 23)
+            self.assertEqual(len(tools), 29)
             self.assertEqual([t["name"] for t in tools], list(EXPECTED_TOOLS))
             for tool in tools:
                 self.assertIn("description", tool)
@@ -229,7 +237,7 @@ class MCPServerEndToEndTests(unittest.TestCase):
 
             res_resp = client.request("resources/list", {})
             resources = res_resp["result"]["resources"]
-            self.assertEqual(len(resources), 4)
+            self.assertEqual(len(resources), 6)
             self.assertEqual([r["uri"] for r in resources], list(EXPECTED_RESOURCES))
             for res in resources:
                 self.assertEqual(res["mimeType"], "application/json")
@@ -249,16 +257,19 @@ class MCPServerEndToEndTests(unittest.TestCase):
             self.assertEqual(ping_resp["result"], {})
 
             tools_resp = client.request("tools/list", {})
-            self.assertEqual(len(tools_resp["result"]["tools"]), 23)
+            self.assertEqual(len(tools_resp["result"]["tools"]), 29)
 
             is_err, status_data, _ = client.call_tool("cognitive_status", {})
             self.assertFalse(is_err)
             self.assertEqual(status_data["server"]["name"], "antigravity-agi")
+            self.assertEqual(status_data["server"]["version"], "1.1.0")
+            self.assertIn("brain_vault", status_data)
+            self.assertIs(status_data["brain_vault"]["exists"], False)
         finally:
             rc, stderr = client.close()
         self.assertEqual(rc, 0, f"Unexpected stderr: {stderr!r}")
 
-    def test_all_23_tools_and_4_resources_end_to_end(self) -> None:
+    def test_all_29_tools_and_6_resources_end_to_end(self) -> None:
         client = _MCPSubprocessClient(self.data_dir, framing="jsonl")
         ws = "/workspace/demo-repo"
         try:
@@ -588,15 +599,17 @@ class MCPServerEndToEndTests(unittest.TestCase):
             self.assertEqual(rb["action"], "restored")
             self.assertEqual(rb["active_version"], 1)
 
-            # 22: cognitive_status
-            is_err, status, _ = client.call_tool("cognitive_status", {})
+            # 22: cognitive_status (before vault_init -> exists=False without raising)
+            is_err, status_pre, _ = client.call_tool("cognitive_status", {})
             self.assertFalse(is_err)
-            self.assertEqual(status["data_dir"], str(self.data_dir))
-            self.assertEqual(status["active_goals_count"], 2)
-            self.assertEqual(status["open_blackboard_count"], 0)
-            self.assertIn("wal-contention-fix", status["evolved_skills"]["promoted_names"])
-            self.assertIs(status["adapters"]["gemini_available"], False)
-            self.assertIs(status["adapters"]["nvidia_available"], False)
+            self.assertEqual(status_pre["data_dir"], str(self.data_dir))
+            self.assertEqual(status_pre["active_goals_count"], 2)
+            self.assertEqual(status_pre["open_blackboard_count"], 0)
+            self.assertIn("wal-contention-fix", status_pre["evolved_skills"]["promoted_names"])
+            self.assertIs(status_pre["adapters"]["gemini_available"], False)
+            self.assertIs(status_pre["adapters"]["nvidia_available"], False)
+            self.assertIn("brain_vault", status_pre)
+            self.assertIs(status_pre["brain_vault"]["exists"], False)
 
             # 23: external_reason (clean local degradation with no API keys)
             is_err, ext, _ = client.call_tool(
@@ -607,7 +620,119 @@ class MCPServerEndToEndTests(unittest.TestCase):
             self.assertIs(ext["available"], False)
             self.assertIn("100% locally", ext["reason"])
 
-            # All 4 resources/read URIs
+            # 24-28: Brain Vault lifecycle (init -> write -> read -> reindex -> audit)
+            is_err, v_init, _ = client.call_tool(
+                "vault_init",
+                {"seed_principles": True, "force": False},
+            )
+            self.assertFalse(is_err)
+            self.assertGreaterEqual(v_init["total_notes"], 18)
+            self.assertTrue((self.data_dir / "brain" / "index.md").is_file())
+
+            is_err, v_write, _ = client.call_tool(
+                "vault_write",
+                {
+                    "relative_path": "codebase/mcp-vault-note.md",
+                    "content": (
+                        "# MCP Vault Note\n\n"
+                        "- Always validate [[principles/prove-it-works]] and [[principles/fix-root-causes]].\n"
+                    ),
+                    "workspace": ws,
+                    "sync_memory": True,
+                },
+            )
+            self.assertFalse(is_err)
+            self.assertEqual(v_write["path"], "codebase/mcp-vault-note.md")
+            self.assertTrue(v_write["synced"])
+            self.assertIn("principles/prove-it-works", v_write["wikilinks"])
+
+            is_err, v_read, _ = client.call_tool(
+                "vault_read",
+                {"note_ref": "[[codebase/mcp-vault-note]]"},
+            )
+            self.assertFalse(is_err)
+            self.assertEqual(v_read["title"], "MCP Vault Note")
+            self.assertIn("principles/fix-root-causes", v_read["wikilinks"])
+
+            is_err, v_reindex, _ = client.call_tool(
+                "vault_reindex",
+                {"workspace": ws, "sync_memory": True},
+            )
+            self.assertFalse(is_err)
+            self.assertTrue(v_reindex["synced"])
+            self.assertGreaterEqual(v_reindex["indexed_count"], 19)
+            self.assertGreaterEqual(v_reindex["sync"]["notes_synced"], 18)
+
+            snap_file = self.tmp_dir / "vault_snapshot.md"
+            is_err, v_audit, _ = client.call_tool(
+                "vault_audit",
+                {"max_lines": 60, "snapshot_path": str(snap_file)},
+            )
+            self.assertFalse(is_err)
+            self.assertTrue(v_audit["index_in_sync"])
+            self.assertEqual(v_audit["broken_wikilinks"], [])
+            self.assertTrue(snap_file.is_file())
+
+            # cognitive_status after vault_init/write reflects live brain_vault summary
+            is_err, status_post, _ = client.call_tool("cognitive_status", {})
+            self.assertFalse(is_err)
+            self.assertIs(status_post["brain_vault"]["exists"], True)
+            self.assertIs(status_post["brain_vault"]["index_in_sync"], True)
+            self.assertGreaterEqual(status_post["brain_vault"]["total_notes"], 19)
+
+            # 29: ruminate_extract (live transcript extraction + secret redaction)
+            rum_src = self.tmp_dir / "transcripts"
+            rum_out = self.tmp_dir / "rum_out"
+            rum_src.mkdir(parents=True, exist_ok=True)
+            sample_jsonl = rum_src / "session_01.jsonl"
+            sample_jsonl.write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "type": "user",
+                                "message": {
+                                    "content": (
+                                        "Please never ignore failing tests and always redact "
+                                        "AIzaFakeSecretKey1234567890 before writing notes to disk."
+                                    )
+                                },
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "type": "assistant",
+                                "message": {
+                                    "content": (
+                                        "Understood. I will always run full verification suites "
+                                        "and keep secrets out of markdown notes and SQLite storage."
+                                    )
+                                },
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            is_err, rum_res, _ = client.call_tool(
+                "ruminate_extract",
+                {
+                    "source_dir": str(rum_src),
+                    "output_dir": str(rum_out),
+                    "batches": 2,
+                    "min_size": 50,
+                },
+            )
+            self.assertFalse(is_err)
+            self.assertEqual(rum_res["conversations_extracted"], 1)
+            self.assertEqual(len(rum_res["batches"]), 1)
+            extracted_file = Path(rum_res["batches"][0]["files"][0])
+            extracted_text = extracted_file.read_text(encoding="utf-8")
+            self.assertIn("[REDACTED]", extracted_text)
+            self.assertNotIn("AIzaFakeSecretKey1234567890", extracted_text)
+
+            # All 6 resources/read URIs
             for uri in EXPECTED_RESOURCES:
                 with self.subTest(resource_uri=uri):
                     r_resp = client.request("resources/read", {"uri": uri})
@@ -625,6 +750,14 @@ class MCPServerEndToEndTests(unittest.TestCase):
                     elif uri == "agi://graph/summary":
                         self.assertGreaterEqual(parsed["node_count"], 2)
                         self.assertGreaterEqual(parsed["contradictions_count"], 1)
+                    elif uri == "agi://brain/index":
+                        self.assertEqual(parsed["path"], "index.md")
+                        self.assertIn("codebase/mcp-vault-note", parsed["wikilinks"])
+                        self.assertIn("[[codebase/mcp-vault-note]]", parsed["content"])
+                    elif uri == "agi://brain/principles":
+                        self.assertEqual(parsed["path"], "principles.md")
+                        self.assertIn("principles/prove-it-works", parsed["wikilinks"])
+                        self.assertIn("# Principles", parsed["content"])
         finally:
             rc, stderr = client.close()
         self.assertEqual(rc, 0, f"Unexpected stderr: {stderr!r}")
@@ -690,10 +823,13 @@ class MCPServerEndToEndTests(unittest.TestCase):
         self.assertEqual(rc, 0)
 
     def test_doctor_script_passes_cleanly(self) -> None:
+        env = dict(os.environ)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         proc = subprocess.run(
-            [sys.executable, str(DOCTOR_SCRIPT), "--plugin-dir", str(PLUGIN_ROOT), "--json"],
+            [sys.executable, "-B", str(DOCTOR_SCRIPT), "--plugin-dir", str(PLUGIN_ROOT), "--json"],
             text=True,
             capture_output=True,
+            env=env,
             timeout=30,
             check=False,
         )
@@ -704,16 +840,35 @@ class MCPServerEndToEndTests(unittest.TestCase):
         )
         report = json.loads(proc.stdout)
         self.assertTrue(report["all_passed"])
-        self.assertEqual(len(report["checks"]), 6)
+        self.assertEqual(len(report["checks"]), 7)
         for check in report["checks"]:
             self.assertTrue(check["passed"], f"Doctor check failed: {check}")
 
     def test_install_script_copy_and_symlink_modes(self) -> None:
+        fake_home = self.tmp_dir / "home"
+        fake_home.mkdir(parents=True, exist_ok=True)
+        existing_note = (
+            fake_home
+            / ".gemini"
+            / "config"
+            / "antigravity-agi"
+            / "data"
+            / "brain"
+            / "codebase"
+            / "user-note.md"
+        )
+        existing_note.parent.mkdir(parents=True, exist_ok=True)
+        existing_note.write_text("# User Note\n\n- Must survive reinstall\n", encoding="utf-8")
+
+        install_env = dict(os.environ)
+        install_env["HOME"] = str(fake_home)
+
         copy_target = self.tmp_dir / "installed_copy"
         proc_copy = subprocess.run(
             ["bash", str(INSTALL_SCRIPT), "--copy", "--target", str(copy_target)],
             text=True,
             capture_output=True,
+            env=install_env,
             timeout=45,
             check=False,
         )
@@ -727,11 +882,21 @@ class MCPServerEndToEndTests(unittest.TestCase):
         self.assertEqual(list(copy_target.rglob("__pycache__")), [])
         self.assertEqual(list(copy_target.rglob("*.pyc")), [])
 
+        seeded_brain = fake_home / ".gemini" / "config" / "antigravity-agi" / "data" / "brain"
+        self.assertTrue((seeded_brain / "index.md").is_file())
+        self.assertTrue((seeded_brain / "principles.md").is_file())
+        self.assertEqual(
+            existing_note.read_text(encoding="utf-8"),
+            "# User Note\n\n- Must survive reinstall\n",
+        )
+        self.assertIn("[[codebase/user-note]]", (seeded_brain / "index.md").read_text(encoding="utf-8"))
+
         # Running doctor.py directly against the installed copy must also leave zero bytecode junk
         proc_doc = subprocess.run(
-            [sys.executable, str(copy_target / "scripts" / "doctor.py"), "--plugin-dir", str(copy_target)],
+            [sys.executable, "-B", str(copy_target / "scripts" / "doctor.py"), "--plugin-dir", str(copy_target)],
             text=True,
             capture_output=True,
+            env={**install_env, "PYTHONDONTWRITEBYTECODE": "1"},
             timeout=30,
             check=False,
         )
@@ -744,6 +909,7 @@ class MCPServerEndToEndTests(unittest.TestCase):
             ["bash", str(INSTALL_SCRIPT), "--symlink", "--target", str(symlink_target)],
             text=True,
             capture_output=True,
+            env=install_env,
             timeout=45,
             check=False,
         )

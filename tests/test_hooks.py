@@ -296,11 +296,81 @@ class HookSubprocessTests(unittest.TestCase):
         msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
         self.assertTrue(msg.startswith("<AGI_COGNITIVE_OS_BOOT>"))
         self.assertTrue(msg.endswith("</AGI_COGNITIVE_OS_BOOT>"))
-        self.assertLessEqual(len(msg), 1500)
+        self.assertLessEqual(len(msg), 2200)
         self.assertIn("Active goals: 1", msg)
         self.assertIn("Open contradictions: 1", msg)
         self.assertIn("Evolved skills: 1", msg)
         self.assertIn("Architecture Rule #6", msg)
+        self.assertIn("Brain Vault Index:", msg)
+        self.assertIn("[[", msg)
+        self.assertTrue((self.data_dir / "brain" / "index.md").is_file())
+
+    def test_session_start_preserves_existing_workspace_brain_vault(self) -> None:
+        ws_brain = Path(self.workspace) / "brain"
+        (ws_brain / "codebase").mkdir(parents=True, exist_ok=True)
+        custom_note = ws_brain / "codebase" / "custom-rule.md"
+        custom_note.write_text("# Custom Rule\n\n- Never overwrite user notes\n", encoding="utf-8")
+        index_note = ws_brain / "index.md"
+        index_note.write_text("# Brain\n\n## Codebase\n- [[codebase/custom-rule]]\n", encoding="utf-8")
+
+        _, out, _ = self._run_hook(
+            "session_start.py",
+            self._common_input(conversationId="conv_ws_vault", hookEventName="SessionStart"),
+        )
+        self._assert_strict_schema("SessionStart", out)
+        msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertLessEqual(len(msg), 2200)
+        self.assertIn("Brain Vault Index:", msg)
+        self.assertIn("[[codebase/custom-rule]]", msg)
+        self.assertEqual(custom_note.read_text(encoding="utf-8"), "# Custom Rule\n\n- Never overwrite user notes\n")
+        self.assertFalse((self.data_dir / "brain" / "index.md").exists())
+
+    def test_post_tool_use_auto_rebuilds_brain_index_and_syncs(self) -> None:
+        from core.vault import BrainVaultEngine
+
+        ws_brain = Path(self.workspace) / "brain"
+        vault = BrainVaultEngine(self.store)
+        vault.init_vault(vault_dir=ws_brain, seed_principles=True, force=False)
+
+        gotcha_file = ws_brain / "codebase" / "deploy-gotcha.md"
+        gotcha_file.parent.mkdir(parents=True, exist_ok=True)
+        gotcha_file.write_text(
+            "# Deploy Gotcha\n\n- Always verify WAL checkpoint before rotating container volumes.\n"
+            "- See [[principles/prove-it-works]].\n",
+            encoding="utf-8",
+        )
+        self.assertNotIn(
+            "[[codebase/deploy-gotcha]]",
+            (ws_brain / "index.md").read_text(encoding="utf-8"),
+        )
+
+        _, post_out, _ = self._run_hook(
+            "post_tool_use.py",
+            self._common_input(
+                hookEventName="PostToolUse",
+                toolCall={
+                    "id": "tc_vault_write",
+                    "name": "write_to_file",
+                    "args": {"TargetFile": str(gotcha_file)},
+                },
+            ),
+        )
+        self._assert_strict_schema("PostToolUse", post_out)
+        self.assertEqual(post_out, {})
+
+        rebuilt_index = (ws_brain / "index.md").read_text(encoding="utf-8")
+        self.assertIn("[[codebase/deploy-gotcha]]", rebuilt_index)
+
+        mem_engine = MemoryEngine(self.store)
+        recalled = mem_engine.recall(
+            "WAL checkpoint rotating container volumes",
+            workspace=self.workspace,
+            limit=5,
+        )
+        self.assertTrue(
+            any("Deploy Gotcha" in m.get("title", "") for m in recalled),
+            f"Expected Deploy Gotcha synced to MemoryEngine, got {recalled!r}",
+        )
 
     # ------------------------------------------------------------------
     # 5. PreInvocation hook debouncing & recall

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -20,6 +22,15 @@ from hooks.common import (  # noqa: E402
     text_hash,
     tool_signature,
     truncate_text,
+)
+
+BRAIN_INDEX_TRIGGER_TOOLS: frozenset[str] = frozenset(
+    {
+        "write_to_file",
+        "replace_file_content",
+        "multi_replace_file_content",
+        "run_command",
+    }
 )
 
 
@@ -56,6 +67,66 @@ def _record_working_error_memory(
         )
     except Exception:
         # Fail open: memory logging errors must never break tool execution.
+        return
+
+
+def _find_active_vault_dir(workspace: str) -> Path | None:
+    if workspace and workspace != "global":
+        ws_brain = Path(workspace).expanduser() / "brain"
+        if ws_brain.is_dir():
+            return ws_brain.resolve() if (ws_brain / "index.md").is_file() else None
+
+    raw_data = (
+        os.environ.get("PLUGIN_DATA", "").strip()
+        or os.environ.get("AGI_DATA_DIR", "").strip()
+    )
+    data_dir = (
+        Path(raw_data).expanduser()
+        if raw_data
+        else (Path.home() / ".gemini" / "config" / "antigravity-agi" / "data")
+    )
+    data_brain = data_dir / "brain"
+    if data_brain.is_dir() and (data_brain / "index.md").is_file():
+        return data_brain.resolve()
+    return None
+
+
+def _args_mention_brain(tool_call: dict[str, Any]) -> bool:
+    args = tool_call.get("args")
+    if not args:
+        return False
+    try:
+        serialized = json.dumps(args, ensure_ascii=False)
+    except Exception:
+        serialized = str(args)
+    normalized = serialized.replace("\\", "/").lower()
+    return "/brain/" in normalized or "brain/" in normalized
+
+
+def _maybe_reindex_brain_vault(
+    hook_input: dict[str, Any],
+    tool_call: dict[str, Any],
+) -> None:
+    try:
+        tool_name = str(tool_call.get("name") or "").strip()
+        if tool_name not in BRAIN_INDEX_TRIGGER_TOOLS:
+            return
+
+        workspace = derive_workspace_key(hook_input)
+        vdir = _find_active_vault_dir(workspace)
+        if vdir is None:
+            return
+
+        from core.store import CognitiveStore
+        from core.vault import BrainVaultEngine
+
+        store = CognitiveStore()
+        vault = BrainVaultEngine(store)
+        result = vault.rebuild_index(vault_dir=vdir)
+        if result.get("changed") or _args_mention_brain(tool_call):
+            vault.sync_to_cognitive_store(vault_dir=vdir, workspace=workspace)
+    except Exception:
+        # Fail open: brain vault indexing must never disrupt tool execution.
         return
 
 
@@ -111,6 +182,7 @@ def main() -> None:
                 del streaks[sig]
                 state["failure_streaks"] = streaks
                 save_scratch_state(hook_input, state)
+            _maybe_reindex_brain_vault(hook_input, tool_call)
 
         emit_hook_output({})
     except Exception:

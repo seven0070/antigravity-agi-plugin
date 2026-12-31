@@ -24,10 +24,12 @@ from core.evolution import SkillEvolutionEngine
 from core.goals import VALID_GOAL_STATUSES, GoalEngine
 from core.graph import KnowledgeGraph
 from core.memory import VALID_TIERS, MemoryEngine
+from core.ruminate import extract_conversations
 from core.store import CognitiveStore
+from core.vault import BrainVaultEngine
 
 SERVER_NAME = "antigravity-agi"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.1.0"
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
 
 EXPECTED_TOOLS: tuple[str, ...] = (
@@ -54,6 +56,12 @@ EXPECTED_TOOLS: tuple[str, ...] = (
     "skill_telemetry",
     "cognitive_status",
     "external_reason",
+    "vault_init",
+    "vault_read",
+    "vault_write",
+    "vault_reindex",
+    "vault_audit",
+    "ruminate_extract",
 )
 
 EXPECTED_RESOURCES: tuple[str, ...] = (
@@ -61,11 +69,13 @@ EXPECTED_RESOURCES: tuple[str, ...] = (
     "agi://goals/active",
     "agi://memory/recent",
     "agi://graph/summary",
+    "agi://brain/index",
+    "agi://brain/principles",
 )
 
 
 def _tool_definitions() -> list[dict[str, Any]]:
-    """Return MCP tool definitions with JSON Schemas for all 23 cognitive tools."""
+    """Return MCP tool definitions with JSON Schemas for all 29 cognitive tools."""
     return [
         {
             "name": "memory_store",
@@ -693,18 +703,211 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "additionalProperties": False,
             },
         },
+        {
+            "name": "vault_init",
+            "description": (
+                "Initialize an Obsidian-compatible Brain Vault directory (codebase/, plans/, principles/), "
+                "seed starter principles without overwriting existing notes, and rebuild brain/index.md."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vault_dir": {
+                        "type": "string",
+                        "description": "Optional explicit Brain Vault directory path.",
+                    },
+                    "workspace": {
+                        "type": "string",
+                        "description": "Optional workspace path to resolve workspace/brain/ or fallback to data_dir/brain/.",
+                    },
+                    "seed_principles": {
+                        "type": "boolean",
+                        "default": True,
+                        "description": "Seed starter principles and template notes from brain_template/.",
+                    },
+                    "force": {
+                        "type": "boolean",
+                        "default": False,
+                        "description": "If true, overwrite existing template files.",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "vault_read",
+            "description": (
+                "Read a Brain Vault markdown note by [[wikilink]], stem, or relative path "
+                "with strict path-traversal and symlink guards."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "note_ref": {
+                        "type": "string",
+                        "description": "Note reference (e.g. 'index', 'principles/prove-it-works', or '[[principles/fix-root-causes]]').",
+                    },
+                    "vault_dir": {
+                        "type": "string",
+                        "description": "Optional explicit Brain Vault directory path.",
+                    },
+                    "workspace": {
+                        "type": "string",
+                        "description": "Optional workspace path.",
+                    },
+                },
+                "required": ["note_ref"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "vault_write",
+            "description": (
+                "Validate slug path, atomically write a Brain Vault note, deterministically rebuild "
+                "brain/index.md, and optionally sync the note and its [[wikilinks]] into CognitiveStore."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "relative_path": {
+                        "type": "string",
+                        "description": "Lowercase hyphenated relative note path (e.g. 'codebase/deploy-gotcha.md').",
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Markdown note content (never include secrets or raw PII).",
+                    },
+                    "vault_dir": {
+                        "type": "string",
+                        "description": "Optional explicit Brain Vault directory path.",
+                    },
+                    "workspace": {
+                        "type": "string",
+                        "default": "global",
+                        "description": "Workspace scope path or 'global'.",
+                    },
+                    "sync_memory": {
+                        "type": "boolean",
+                        "default": True,
+                        "description": "Sync written note into SQLite MemoryEngine and KnowledgeGraph.",
+                    },
+                },
+                "required": ["relative_path", "content"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "vault_reindex",
+            "description": (
+                "Deterministically rebuild brain/index.md from markdown files on disk and optionally "
+                "synchronize all vault notes and [[wikilinks]] into CognitiveStore."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vault_dir": {
+                        "type": "string",
+                        "description": "Optional explicit Brain Vault directory path.",
+                    },
+                    "workspace": {
+                        "type": "string",
+                        "default": "global",
+                        "description": "Workspace scope path or 'global'.",
+                    },
+                    "sync_memory": {
+                        "type": "boolean",
+                        "default": True,
+                        "description": "Idempotently sync all vault notes to MemoryEngine and KnowledgeGraph.",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "vault_audit",
+            "description": (
+                "Audit Brain Vault hygiene: detect orphan notes, broken [[wikilinks]], oversized notes, "
+                "index sync status, and optionally write a flat markdown snapshot."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "vault_dir": {
+                        "type": "string",
+                        "description": "Optional explicit Brain Vault directory path.",
+                    },
+                    "workspace": {
+                        "type": "string",
+                        "description": "Optional workspace path.",
+                    },
+                    "max_lines": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "default": 60,
+                        "description": "Maximum recommended lines per note before flagging oversized.",
+                    },
+                    "snapshot_path": {
+                        "type": "string",
+                        "description": "Optional output file path for a flat concatenated vault snapshot.",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "ruminate_extract",
+            "description": (
+                "Recursively scan Antigravity and Claude Code JSONL conversation transcripts, extract "
+                "clean redacted [USER]/[ASSISTANT] turns, and write batched manifests for rumination."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source_dir": {
+                        "type": "string",
+                        "description": "Root directory containing conversation .jsonl transcripts.",
+                    },
+                    "output_dir": {
+                        "type": "string",
+                        "description": "Output directory for extracted text transcripts and batch manifests.",
+                    },
+                    "batches": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "default": 5,
+                        "description": "Number of batch manifests to generate.",
+                    },
+                    "from_date": {
+                        "type": "string",
+                        "description": "Optional start date filter (YYYY-MM-DD).",
+                    },
+                    "to_date": {
+                        "type": "string",
+                        "description": "Optional end date filter (YYYY-MM-DD).",
+                    },
+                    "min_size": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "default": 200,
+                        "description": "Minimum transcript file size in bytes.",
+                    },
+                },
+                "required": ["source_dir", "output_dir"],
+                "additionalProperties": False,
+            },
+        },
     ]
 
 
 def _resource_definitions() -> list[dict[str, Any]]:
-    """Return MCP resource definitions for all 4 cognitive resources."""
+    """Return MCP resource definitions for all 6 cognitive resources."""
     return [
         {
             "uri": "agi://status",
             "name": "Cognitive OS Status",
             "description": (
                 "Live Cognitive OS health snapshot across memory tiers, knowledge graph, "
-                "active goals, open blackboard entries, evolved skills, and optional adapter readiness."
+                "active goals, open blackboard entries, evolved skills, brain vault, and optional adapter readiness."
             ),
             "mimeType": "application/json",
         },
@@ -727,6 +930,24 @@ def _resource_definitions() -> list[dict[str, Any]]:
             "uri": "agi://graph/summary",
             "name": "Knowledge Graph Summary",
             "description": "Knowledge Graph node/edge distributions, top hub entities, and open contradictions.",
+            "mimeType": "application/json",
+        },
+        {
+            "uri": "agi://brain/index",
+            "name": "Brain Vault Index",
+            "description": (
+                "Live contents and [[wikilinks]] of active brain/index.md (auto-initializing "
+                "the Obsidian-compatible Brain Vault if missing)."
+            ),
+            "mimeType": "application/json",
+        },
+        {
+            "uri": "agi://brain/principles",
+            "name": "Brain Vault Principles",
+            "description": (
+                "Live contents and [[wikilinks]] of active brain/principles.md (auto-initializing "
+                "starter engineering principles if missing)."
+            ),
             "mimeType": "application/json",
         },
     ]
@@ -800,6 +1021,7 @@ class MCPServer:
         self.goals = GoalEngine(self.store)
         self.blackboard = BlackboardEngine(self.store)
         self.evolution = SkillEvolutionEngine(self.store)
+        self.vault = BrainVaultEngine(self.store)
         self._tools_schema = _tool_definitions()
         self._resources_schema = _resource_definitions()
         self._tool_handlers: dict[str, Callable[[dict[str, Any]], Any]] = {
@@ -826,10 +1048,16 @@ class MCPServer:
             "skill_telemetry": self._tool_skill_telemetry,
             "cognitive_status": self._tool_cognitive_status,
             "external_reason": self._tool_external_reason,
+            "vault_init": self._tool_vault_init,
+            "vault_read": self._tool_vault_read,
+            "vault_write": self._tool_vault_write,
+            "vault_reindex": self._tool_vault_reindex,
+            "vault_audit": self._tool_vault_audit,
+            "ruminate_extract": self._tool_ruminate_extract,
         }
 
     # ------------------------------------------------------------------
-    # Tool implementations (23 tools)
+    # Tool implementations (29 tools)
     # ------------------------------------------------------------------
     def _tool_memory_store(self, args: dict[str, Any]) -> Any:
         tier = _require_str(args, "tier")
@@ -1164,6 +1392,33 @@ class MCPServer:
             if sk.get("needs_attention"):
                 needs_attention_names.append(f"{sk['name']}@v{sk['version']}")
 
+        brain_vault_summary: dict[str, Any]
+        try:
+            vdir = self.vault.resolve_vault_dir(workspace=ws)
+            vault_exists = vdir.is_dir()
+            if vault_exists:
+                audit = self.vault.audit_vault(vault_dir=vdir)
+                brain_vault_summary = {
+                    "vault_dir": str(vdir),
+                    "exists": True,
+                    "total_notes": int(audit["total_notes"]),
+                    "index_in_sync": bool(audit["index_in_sync"]),
+                }
+            else:
+                brain_vault_summary = {
+                    "vault_dir": str(vdir),
+                    "exists": False,
+                    "total_notes": 0,
+                    "index_in_sync": False,
+                }
+        except Exception:  # noqa: BLE001
+            brain_vault_summary = {
+                "vault_dir": str((self.store.data_dir / "brain").resolve()),
+                "exists": False,
+                "total_notes": 0,
+                "index_in_sync": False,
+            }
+
         return {
             "server": {"name": SERVER_NAME, "version": SERVER_VERSION},
             "workspace": ws or "all",
@@ -1184,6 +1439,7 @@ class MCPServer:
                 "promoted_names": sorted(set(promoted_names)),
                 "needs_attention": needs_attention_names,
             },
+            "brain_vault": brain_vault_summary,
             "adapters": {
                 "gemini_available": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
                 "nvidia_available": bool(os.environ.get("NVIDIA_API_KEY", "").strip()),
@@ -1208,9 +1464,106 @@ class MCPServer:
             timeout_sec=30 if timeout_sec is None else timeout_sec,
         )
 
+    def _tool_vault_init(self, args: dict[str, Any]) -> Any:
+        vault_dir = _opt_str(args, "vault_dir")
+        workspace = _opt_str(args, "workspace")
+        seed_principles = _opt_bool(args, "seed_principles", True)
+        force = _opt_bool(args, "force", False)
+        return self.vault.init_vault(
+            vault_dir=vault_dir,
+            workspace=workspace,
+            seed_principles=seed_principles,
+            force=force,
+        )
+
+    def _tool_vault_read(self, args: dict[str, Any]) -> Any:
+        note_ref = _require_str(args, "note_ref")
+        vault_dir = _opt_str(args, "vault_dir")
+        workspace = _opt_str(args, "workspace")
+        return self.vault.read_note(
+            note_ref,
+            vault_dir=vault_dir,
+            workspace=workspace,
+        )
+
+    def _tool_vault_write(self, args: dict[str, Any]) -> Any:
+        relative_path = _require_str(args, "relative_path")
+        content = _require_str(args, "content")
+        vault_dir = _opt_str(args, "vault_dir")
+        workspace = _opt_str(args, "workspace", "global") or "global"
+        sync_memory = _opt_bool(args, "sync_memory", True)
+        return self.vault.write_note(
+            relative_path,
+            content,
+            vault_dir=vault_dir,
+            workspace=workspace,
+            sync_memory=sync_memory,
+        )
+
+    def _tool_vault_reindex(self, args: dict[str, Any]) -> Any:
+        vault_dir = _opt_str(args, "vault_dir")
+        workspace = _opt_str(args, "workspace", "global") or "global"
+        sync_memory = _opt_bool(args, "sync_memory", True)
+        index_res = self.vault.rebuild_index(vault_dir=vault_dir, workspace=workspace)
+        sync_res: dict[str, Any] | None = None
+        if sync_memory:
+            sync_res = self.vault.sync_to_cognitive_store(
+                vault_dir=vault_dir,
+                workspace=workspace,
+            )
+        return {
+            "vault_dir": index_res["vault_dir"],
+            "changed": index_res["changed"],
+            "indexed_count": index_res["indexed_count"],
+            "index": index_res,
+            "synced": sync_res is not None,
+            "sync": sync_res,
+        }
+
+    def _tool_vault_audit(self, args: dict[str, Any]) -> Any:
+        vault_dir = _opt_str(args, "vault_dir")
+        workspace = _opt_str(args, "workspace")
+        max_lines = _opt_int(args, "max_lines", 60)
+        snapshot_path = _opt_str(args, "snapshot_path")
+        return self.vault.audit_vault(
+            vault_dir=vault_dir,
+            workspace=workspace,
+            max_lines=60 if max_lines is None else max_lines,
+            snapshot_path=snapshot_path,
+        )
+
+    def _tool_ruminate_extract(self, args: dict[str, Any]) -> Any:
+        source_dir = _require_str(args, "source_dir")
+        output_dir = _require_str(args, "output_dir")
+        batches = _opt_int(args, "batches", 5)
+        from_date = _opt_str(args, "from_date")
+        to_date = _opt_str(args, "to_date")
+        min_size = _opt_int(args, "min_size", 200)
+        return extract_conversations(
+            source_dir,
+            output_dir,
+            batches=5 if batches is None else batches,
+            from_date=from_date,
+            to_date=to_date,
+            min_size=200 if min_size is None else min_size,
+        )
+
     # ------------------------------------------------------------------
-    # Resource readers (4 resources)
+    # Resource readers (6 resources)
     # ------------------------------------------------------------------
+    def _read_brain_resource(self, note_stem: str) -> dict[str, Any]:
+        vdir = self.vault.resolve_vault_dir()
+        target = vdir / f"{note_stem}.md"
+        if not target.is_file():
+            self.vault.init_vault(vault_dir=vdir, seed_principles=True, force=False)
+        note = self.vault.read_note(note_stem, vault_dir=vdir)
+        return {
+            "vault_dir": str(vdir),
+            "path": note["path"],
+            "content": note["content"],
+            "wikilinks": note["wikilinks"],
+        }
+
     def _read_resource(self, uri: str) -> Any:
         if uri == "agi://status":
             return self._build_status()
@@ -1234,6 +1587,10 @@ class MCPServer:
                 "contradictions_count": len(contradictions),
                 "contradictions": contradictions,
             }
+        if uri == "agi://brain/index":
+            return self._read_brain_resource("index")
+        if uri == "agi://brain/principles":
+            return self._read_brain_resource("principles")
         raise KeyError(f"Unknown resource URI: {uri}")
 
     # ------------------------------------------------------------------

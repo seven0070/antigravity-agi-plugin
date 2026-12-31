@@ -1,24 +1,32 @@
 {
   "name": "antigravity-agi",
   "displayName": "Antigravity AGI",
-  "version": "1.0.0",
-  "description": "Cognitive OS plugin for Antigravity adding a persistent 4-tier memory and typed knowledge graph MCP server, metacognitive lifecycle hooks (auto-boot, memory recall, doom-loop guard, stop gate), multi-agent blackboard coordination, autonomous skill self-evolution, and specialist cognitive subagents and skills.",
+  "version": "1.1.0",
+  "description": "Cognitive OS plugin for Antigravity combining a persistent 4-tier SQLite/FTS5 memory and typed knowledge graph MCP server (29 tools, 6 resources), an Obsidian-compatible Brainmaxxing markdown vault with 16 starter engineering principles, reflect/meditate/ruminate/plan/review cognitive workflows, 5 native lifecycle hooks, multi-agent blackboard coordination, autonomous skill self-evolution, and 5 specialist subagents.",
   "category": "Cognitive Architecture",
   "keywords": [
     "agi",
     "cognitive-os",
+    "brainmaxxing",
+    "obsidian-vault",
+    "second-brain",
     "memory",
     "knowledge-graph",
     "metacognition",
+    "reflect",
+    "meditate",
+    "ruminate",
     "self-evolution",
     "multi-agent",
     "mcp"
   ],
   "suggestedPrompts": [
-    "Run a full AGI Cognitive Loop on this repository: recall workspace context, decompose the next milestone into a verifiable goal DAG, red-team the plan with agi-critic, implement, and verify every criterion.",
-    "Audit our architecture for hidden contradictions and undocumented coupling by indexing key modules into the Knowledge Graph and checking graph_contradictions.",
-    "Convene the AGI Cognitive Council (agi-researcher, agi-architect, agi-critic, agi-verifier) on the shared blackboard to design and stress-test a high-risk migration before touching code.",
-    "Consolidate recent episodic memories from this workspace and distill recurring fixes into a validated, promoted reusable skill via the autonomous skill evolution pipeline."
+    "Initialize the Obsidian-compatible brain/ vault with vault_init, load all 16 starter principles fresh, and run agi-plan to break our next milestone into small, independently shippable phases.",
+    "Run agi-reflect on this session: check encode-lessons-in-structure first for structural enforcement opportunities, persist durable learnings to brain/ via vault_write, and compact working memory.",
+    "Run agi-meditate to audit the brain/ vault, rules/AGENTS.md, SQLite memory, and skills—pruning low-signal notes, synthesizing missing wikilinks, and distilling independent principles.",
+    "Run agi-ruminate over our past Antigravity conversation transcripts via ruminate_extract to surface recurring user corrections and workflow patterns, then present a findings table for approval.",
+    "Run a principle-grounded agi-review on our latest diff—loading brain/principles.md fresh and returning numbered severity-graded issues with tradeoff options and a clear verdict.",
+    "Run a full AGI Cognitive Loop on this repository: recall workspace context, decompose the next milestone into a verifiable goal DAG, red-team the plan with agi-critic, implement, and verify every criterion."
   ],
   "author": {
     "name": "Antigravity AGI Contributors"

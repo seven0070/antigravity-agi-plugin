@@ -129,5 +129,8 @@ PY
   fi
 fi
 
+echo "Seeding Brain Vault in ${DATA_DIR}/brain (preserving existing notes)..."
+PYTHONDONTWRITEBYTECODE=1 python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); from core.store import CognitiveStore; from core.vault import BrainVaultEngine; r = BrainVaultEngine(CognitiveStore(data_dir=sys.argv[2])).init_vault(seed_principles=True, force=False); print("Brain Vault ready: {} ({} notes, {} newly seeded)".format(r["vault_dir"], r["total_notes"], len(r["seeded_files"])))' "$TARGET_DIR" "$DATA_DIR"
+
 echo "Running health doctor against $TARGET_DIR..."
 PYTHONDONTWRITEBYTECODE=1 python3 -B "$TARGET_DIR/scripts/doctor.py" --plugin-dir "$TARGET_DIR"

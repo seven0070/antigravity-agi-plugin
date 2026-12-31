@@ -8,7 +8,8 @@
         "memory_recall": {"eager": true},
         "memory_store": {"eager": true},
         "goal_create": {"eager": true},
-        "cognitive_status": {"eager": true}
+        "cognitive_status": {"eager": true},
+        "vault_read": {"eager": true}
       }
     }
   }

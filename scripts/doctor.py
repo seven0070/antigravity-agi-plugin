@@ -15,6 +15,8 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+EXPECTED_PLUGIN_VERSION = "1.1.0"
+
 EXPECTED_HOOK_EVENTS: tuple[str, ...] = (
     "SessionStart",
     "PreInvocation",
@@ -32,11 +34,36 @@ EXPECTED_AGENTS: tuple[str, ...] = (
 )
 
 EXPECTED_SKILLS: tuple[str, ...] = (
+    "agi-brain",
     "agi-cognitive-loop",
     "agi-council-orchestration",
+    "agi-meditate",
     "agi-memory-graph",
     "agi-metacognitive-debugging",
+    "agi-plan",
+    "agi-reflect",
+    "agi-review",
+    "agi-ruminate",
     "agi-skill-evolution",
+)
+
+EXPECTED_PRINCIPLES: tuple[str, ...] = (
+    "boundary-discipline.md",
+    "cost-aware-delegation.md",
+    "encode-lessons-in-structure.md",
+    "exhaust-the-design-space.md",
+    "experience-first.md",
+    "fix-root-causes.md",
+    "foundational-thinking.md",
+    "guard-the-context-window.md",
+    "make-operations-idempotent.md",
+    "migrate-callers-then-delete-legacy-apis.md",
+    "never-block-on-the-human.md",
+    "outcome-oriented-execution.md",
+    "prove-it-works.md",
+    "redesign-from-first-principles.md",
+    "serialize-shared-state-mutations.md",
+    "subtract-before-you-add.md",
 )
 
 EXPECTED_TOOLS: tuple[str, ...] = (
@@ -63,6 +90,12 @@ EXPECTED_TOOLS: tuple[str, ...] = (
     "skill_telemetry",
     "cognitive_status",
     "external_reason",
+    "vault_init",
+    "vault_read",
+    "vault_write",
+    "vault_reindex",
+    "vault_audit",
+    "ruminate_extract",
 )
 
 EXPECTED_RESOURCES: tuple[str, ...] = (
@@ -70,6 +103,8 @@ EXPECTED_RESOURCES: tuple[str, ...] = (
     "agi://goals/active",
     "agi://memory/recent",
     "agi://graph/summary",
+    "agi://brain/index",
+    "agi://brain/principles",
 )
 
 MAX_RULES_BYTES = 24_000
@@ -100,6 +135,10 @@ def _check_manifests(plugin_dir: Path) -> tuple[bool, str, dict[str, Any]]:
         for key in ("name", "version", "description"):
             if not isinstance(pj.get(key), str) or not pj[key].strip():
                 errors.append(f"plugin.json missing non-empty '{key}'")
+        if pj.get("version") != EXPECTED_PLUGIN_VERSION:
+            errors.append(
+                f"plugin.json version must be {EXPECTED_PLUGIN_VERSION!r}, got {pj.get('version')!r}"
+            )
         details["plugin_name"] = pj.get("name")
         details["plugin_version"] = pj.get("version")
 
@@ -159,7 +198,51 @@ def _check_manifests(plugin_dir: Path) -> tuple[bool, str, dict[str, Any]]:
 
     if errors:
         return False, "; ".join(errors), details
-    return True, "plugin.json, mcp_config.json, and hooks.json valid with all scripts present", details
+    return (
+        True,
+        f"plugin.json (v{EXPECTED_PLUGIN_VERSION}), mcp_config.json, and hooks.json valid with all scripts present",
+        details,
+    )
+
+
+def _check_brain_template_and_notice(plugin_dir: Path) -> tuple[bool, str, dict[str, Any]]:
+    errors: list[str] = []
+    template_root = plugin_dir / "brain_template"
+    notice_path = plugin_dir / "NOTICE"
+
+    if not notice_path.is_file() or notice_path.stat().st_size == 0:
+        errors.append("Missing or empty NOTICE at plugin root")
+
+    required_template_files = [
+        "index.md",
+        "principles.md",
+        "plans/index.md",
+        *(f"principles/{name}" for name in EXPECTED_PRINCIPLES),
+    ]
+    present_files: list[str] = []
+    missing_files: list[str] = []
+    for rel in required_template_files:
+        fpath = template_root / rel
+        if fpath.is_file() and fpath.stat().st_size > 0:
+            present_files.append(rel)
+        else:
+            missing_files.append(rel)
+
+    if missing_files:
+        errors.append(f"Missing brain_template files: {missing_files}")
+
+    details = {
+        "notice_present": notice_path.is_file(),
+        "template_files_present": len(present_files),
+        "principles_count": sum(1 for p in present_files if p.startswith("principles/")),
+    }
+    if errors:
+        return False, "; ".join(errors), details
+    return (
+        True,
+        f"NOTICE present and brain_template/ complete (index.md, principles.md, plans/index.md, all {len(EXPECTED_PRINCIPLES)} principles/*.md)",
+        details,
+    )
 
 
 def _check_rules(plugin_dir: Path) -> tuple[bool, str, dict[str, Any]]:
@@ -299,8 +382,9 @@ def _check_sqlite_and_store(plugin_dir: Path) -> tuple[bool, str, dict[str, Any]
     try:
         from core.memory import MemoryEngine
         from core.store import CognitiveStore
+        from core.vault import BrainVaultEngine
     except Exception as exc:  # noqa: BLE001
-        return False, f"Failed importing core store/memory modules: {exc}", details
+        return False, f"Failed importing core store/memory/vault modules: {exc}", details
 
     try:
         with tempfile.TemporaryDirectory(prefix="agi_doctor_db_") as tmpdir:
@@ -324,12 +408,35 @@ def _check_sqlite_and_store(plugin_dir: Path) -> tuple[bool, str, dict[str, Any]
             recalled = mem.recall("FTS5 porter recall", workspace="doctor-probe", limit=3)
             if not any(m["id"] == created["id"] for m in recalled):
                 return False, "CognitiveStore FTS5 recall probe did not return stored record", details
+
+            vault = BrainVaultEngine(store, template_dir=plugin_dir / "brain_template")
+            init_res = vault.init_vault(seed_principles=True, force=False)
+            details["vault_seeded_notes"] = int(init_res["total_notes"])
+            if int(init_res["total_notes"]) < len(EXPECTED_PRINCIPLES) + 2:
+                return (
+                    False,
+                    f"BrainVaultEngine seeded too few notes: {init_res['total_notes']}",
+                    details,
+                )
+            vault.write_note(
+                "codebase/doctor-probe.md",
+                "# Doctor Probe\n\n- Linked to [[principles/prove-it-works]]\n",
+                workspace="doctor-probe",
+                sync_memory=True,
+            )
+            note = vault.read_note("codebase/doctor-probe")
+            if "principles/prove-it-works" not in note.get("wikilinks", []):
+                return False, "BrainVaultEngine read_note did not extract expected wikilinks", details
+            audit = vault.audit_vault()
+            if not audit.get("index_in_sync"):
+                return False, "BrainVaultEngine audit_vault reported index out of sync", details
+            details["vault_index_in_sync"] = True
     except Exception as exc:  # noqa: BLE001
-        return False, f"SQLite/FTS5/CognitiveStore check failed: {exc}", details
+        return False, f"SQLite/FTS5/BrainVault check failed: {exc}", details
 
     return (
         True,
-        f"SQLite {sqlite3.sqlite_version} + FTS5 + CognitiveStore WAL probe succeeded",
+        f"SQLite {sqlite3.sqlite_version} + FTS5 + CognitiveStore WAL + BrainVaultEngine probe succeeded",
         details,
     )
 
@@ -398,6 +505,7 @@ def _check_hooks_smoke(plugin_dir: Path) -> tuple[bool, str, dict[str, Any]]:
             "cwd": str(ws_dir),
         }
 
+        probe_note = data_dir / "brain" / "codebase" / "doctor-hook-note.md"
         cases = [
             ("SessionStart", "hooks/session_start.py", {**base_payload, "hookEventName": "SessionStart"}),
             (
@@ -420,7 +528,11 @@ def _check_hooks_smoke(plugin_dir: Path) -> tuple[bool, str, dict[str, Any]]:
                 {
                     **base_payload,
                     "hookEventName": "PostToolUse",
-                    "toolCall": {"id": "tc_1", "name": "run_command", "args": {"CommandLine": "echo ok"}},
+                    "toolCall": {
+                        "id": "tc_2",
+                        "name": "write_to_file",
+                        "args": {"TargetFile": str(probe_note)},
+                    },
                 },
             ),
             (
@@ -437,6 +549,10 @@ def _check_hooks_smoke(plugin_dir: Path) -> tuple[bool, str, dict[str, Any]]:
         ]
 
         for event, rel_script, payload in cases:
+            if event == "PostToolUse":
+                probe_note.parent.mkdir(parents=True, exist_ok=True)
+                probe_note.write_text("# Doctor Hook Note\n\n- Auto-indexed by PostToolUse\n", encoding="utf-8")
+
             script_path = plugin_dir / rel_script
             try:
                 proc = subprocess.run(
@@ -466,12 +582,36 @@ def _check_hooks_smoke(plugin_dir: Path) -> tuple[bool, str, dict[str, Any]]:
             schema_err = _validate_hook_output(event, out)
             if schema_err:
                 errors.append(schema_err)
-            else:
-                details[event] = "ok"
+                continue
+
+            if event == "SessionStart":
+                boot_msg = out.get("injectSteps", [{}])[0].get("systemMessage", {}).get("systemMessage", "")
+                if "Brain Vault Index:" not in boot_msg or "[[" not in boot_msg:
+                    errors.append("SessionStart: missing Brain Vault Index wikilinks in boot message")
+                    continue
+                if len(boot_msg) > 2200:
+                    errors.append(f"SessionStart: boot message exceeds 2200 chars ({len(boot_msg)})")
+                    continue
+            elif event == "PostToolUse":
+                index_file = data_dir / "brain" / "index.md"
+                if not index_file.is_file():
+                    errors.append("PostToolUse: brain/index.md missing after auto-reindex probe")
+                    continue
+                index_text = index_file.read_text(encoding="utf-8")
+                if "[[codebase/doctor-hook-note]]" not in index_text:
+                    errors.append("PostToolUse: failed to auto-rebuild brain/index.md with [[codebase/doctor-hook-note]]")
+                    continue
+                details["post_tool_use_auto_reindex"] = "ok"
+
+            details[event] = "ok"
 
     if errors:
         return False, "; ".join(errors), details
-    return True, "All 5 lifecycle hook subprocess smoke tests passed strict ProtoJSON validation", details
+    return (
+        True,
+        "All 5 lifecycle hook subprocess smoke tests passed strict ProtoJSON validation (including Brain Vault auto-index)",
+        details,
+    )
 
 
 def _check_mcp_server(plugin_dir: Path) -> tuple[bool, str, dict[str, Any]]:
@@ -519,7 +659,7 @@ def _check_mcp_server(plugin_dir: Path) -> tuple[bool, str, dict[str, Any]]:
                     "params": {
                         "protocolVersion": "2025-03-26",
                         "capabilities": {},
-                        "clientInfo": {"name": "agi-doctor", "version": "1.0.0"},
+                        "clientInfo": {"name": "agi-doctor", "version": EXPECTED_PLUGIN_VERSION},
                     },
                 }
             )
@@ -527,9 +667,11 @@ def _check_mcp_server(plugin_dir: Path) -> tuple[bool, str, dict[str, Any]]:
             if init_resp.get("id") != 1 or "result" not in init_resp:
                 return False, f"initialize failed: {init_resp!r}", details
             init_res = init_resp["result"]
-            if init_res.get("serverInfo", {}).get("name") != "antigravity-agi":
-                return False, f"Unexpected serverInfo: {init_res.get('serverInfo')!r}", details
+            server_info = init_res.get("serverInfo", {})
+            if server_info.get("name") != "antigravity-agi" or server_info.get("version") != EXPECTED_PLUGIN_VERSION:
+                return False, f"Unexpected serverInfo: {server_info!r}", details
             details["protocolVersion"] = init_res.get("protocolVersion")
+            details["serverVersion"] = server_info.get("version")
 
             # 2. notifications/initialized (no response)
             send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
@@ -572,8 +714,9 @@ def _check_mcp_server(plugin_dir: Path) -> tuple[bool, str, dict[str, Any]]:
             if not content or content[0].get("type") != "text":
                 return False, f"cognitive_status malformed content: {status_res!r}", details
             status_payload = json.loads(content[0]["text"])
-            if "memory" not in status_payload or "graph" not in status_payload:
-                return False, f"cognitive_status missing expected fields: {list(status_payload.keys())}", details
+            for req_key in ("memory", "graph", "brain_vault"):
+                if req_key not in status_payload:
+                    return False, f"cognitive_status missing '{req_key}': {list(status_payload.keys())}", details
 
             # 6. resources/list
             send({"jsonrpc": "2.0", "id": 5, "method": "resources/list", "params": {}})
@@ -584,22 +727,28 @@ def _check_mcp_server(plugin_dir: Path) -> tuple[bool, str, dict[str, Any]]:
             if set(res_uris) != set(EXPECTED_RESOURCES) or len(res_uris) != len(EXPECTED_RESOURCES):
                 return False, f"resources/list mismatch: got {res_uris}", details
 
-            # 7. resources/read(agi://status)
-            send(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 6,
-                    "method": "resources/read",
-                    "params": {"uri": "agi://status"},
-                }
-            )
-            read_resp = recv()
-            contents = read_resp.get("result", {}).get("contents", [])
-            if not contents or contents[0].get("uri") != "agi://status":
-                return False, f"resources/read(agi://status) failed: {read_resp!r}", details
-            res_status_data = json.loads(contents[0]["text"])
-            if "data_dir" not in res_status_data:
-                return False, f"agi://status missing data_dir: {res_status_data!r}", details
+            # 7. resources/read(agi://status, agi://brain/index, agi://brain/principles)
+            resource_checks = [
+                (6, "agi://status", "data_dir"),
+                (7, "agi://brain/index", "wikilinks"),
+                (8, "agi://brain/principles", "wikilinks"),
+            ]
+            for req_id, uri, required_key in resource_checks:
+                send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "method": "resources/read",
+                        "params": {"uri": uri},
+                    }
+                )
+                read_resp = recv()
+                contents = read_resp.get("result", {}).get("contents", [])
+                if not contents or contents[0].get("uri") != uri:
+                    return False, f"resources/read({uri}) failed: {read_resp!r}", details
+                parsed_res = json.loads(contents[0]["text"])
+                if required_key not in parsed_res:
+                    return False, f"{uri} missing {required_key}: {parsed_res!r}", details
 
             proc.stdin.close()
             proc.wait(timeout=10)
@@ -626,7 +775,7 @@ def _check_mcp_server(plugin_dir: Path) -> tuple[bool, str, dict[str, Any]]:
 
     return (
         True,
-        "Live MCP stdio handshake passed (23 tools, cognitive_status, 4 resources, agi://status)",
+        "Live MCP stdio handshake passed (29 tools, cognitive_status, 6 resources, agi://status, agi://brain/index, agi://brain/principles)",
         details,
     )
 
@@ -634,6 +783,7 @@ def _check_mcp_server(plugin_dir: Path) -> tuple[bool, str, dict[str, Any]]:
 def run_doctor(plugin_dir: Path) -> dict[str, Any]:
     checks_spec = [
         ("manifests_and_wiring", _check_manifests),
+        ("brain_template_and_notice", _check_brain_template_and_notice),
         ("rules_agents_md", _check_rules),
         ("agents_and_skills_frontmatter", _check_agents_and_skills),
         ("sqlite_fts5_cognitive_store", _check_sqlite_and_store),
